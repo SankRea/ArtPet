@@ -7,6 +7,7 @@ const modelUrl = filename => renderModel.assetBase + encodeURIComponent(filename
 let app, pet, world, envelope, renderModel, fit = 1, direction = 1, bubbleTimer;
 let prefs = { paused: false, visible: true, wander: true }, pose = 'default', dragging = false, pointerPressed = false;
 let animationFrame = null, nextAnimationFrame = 0, playbackFrameRate = 60;
+let resolutionQuery;
 let actionMap = {}, actionVariants = {}, animationBottoms = new Map(), idleBounds, currentAnimation, displayReady = false, animated = false, hitElapsed = 0, lastHitSignature = '', lastPetRect = '';
 const voicePlayer = new window.ArkPetVoice(data => bridge.voiceCaption(data), (modelId, message) => bridge.voiceError(modelId, message));
 
@@ -64,9 +65,29 @@ function measureEnvelope() {
   return { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY };
 }
 
+function resizeCanvas() {
+  const { renderer } = app;
+  const resolution = window.devicePixelRatio;
+  // Pixi rounds the backing dimensions to whole device pixels.
+  if (renderer.resolution === resolution &&
+      renderer.width === Math.round(innerWidth * resolution) &&
+      renderer.height === Math.round(innerHeight * resolution)) return false;
+  if (renderer.resolution !== resolution) renderer.resolution = resolution;
+  renderer.resize(innerWidth, innerHeight);
+  return true;
+}
+
+function watchCanvasResolution() {
+  // Rebuild the query around the new density so it can detect the next change.
+  resolutionQuery?.removeEventListener('change', watchCanvasResolution);
+  resolutionQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+  resolutionQuery.addEventListener('change', watchCanvasResolution);
+  if (resizeCanvas() && displayReady) app.render();
+}
+
 function layout() {
   if (!app || !envelope) return;
-  if (app.screen.width !== innerWidth || app.screen.height !== innerHeight) app.renderer.resize(innerWidth, innerHeight);
+  resizeCanvas();
   fit = Math.min((innerWidth - 24) / envelope.width, (innerHeight - 94) / envelope.height);
   world.scale.set(fit * direction, fit);
   world.position.set(innerWidth / 2 - (envelope.minX + envelope.maxX) / 2 * fit * direction, innerHeight - 10 - envelope.maxY * fit);
@@ -233,7 +254,8 @@ async function init() {
     if (!window.PIXI?.spine) throw new Error('渲染依赖缺失，请通过 start.cmd 重新启动并安装依赖。');
     // HTMLImageElement + PMA preserves the upstream premultiplied texture.
     await PIXI.Assets.init({ preferences: { preferCreateImageBitmap: false, preferWorkers: false } });
-    app = new PIXI.Application({ width: innerWidth, height: innerHeight, backgroundAlpha: 0, antialias: false, autoDensity: true, resolution: 1, powerPreference: 'low-power', autoStart: false });
+    app = new PIXI.Application({ width: innerWidth, height: innerHeight, backgroundAlpha: 0, antialias: false, autoDensity: true, resolution: window.devicePixelRatio, powerPreference: 'low-power', autoStart: false });
+    watchCanvasResolution();
     // All interaction uses the HTML hit area; disable Pixi's duplicate pointer listeners and system ticker.
     app.renderer.events?.setTargetElement(null);
     app.stage.eventMode = 'none';
@@ -288,5 +310,8 @@ function showError(error) {
   bridge.error(error.message || String(error));
 }
 
-window.addEventListener('beforeunload', () => { cancelAnimationFrame(animationFrame); voicePlayer.stop(true); clearTimeout(bubbleTimer); app?.destroy(true, { children: true }); });
+window.addEventListener('beforeunload', () => {
+  resolutionQuery?.removeEventListener('change', watchCanvasResolution);
+  cancelAnimationFrame(animationFrame); voicePlayer.stop(true); clearTimeout(bubbleTimer); app?.destroy(true, { children: true });
+});
 init();

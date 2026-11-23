@@ -66,7 +66,6 @@ function updateButtons() {
   byId('replace-pet').textContent = model && !model.cached ? '下载并更换当前干员' : '更换当前干员';
   byId('add-pet').textContent = model && !model.cached ? '下载并添加' : '添加桌宠';
   byId('check-catalog-update').disabled = busy;
-  byId('pull-catalog-update').disabled = busy || !currentData.catalogUpdate?.available;
   byId('save-limit').disabled = busy;
   byId('max-pets').disabled = busy;
   byId('save-proxy').disabled = busy;
@@ -150,11 +149,10 @@ function render(data) {
   if (catalogUpdate) {
     const version = catalogUpdate.initialized ? `当前目录 ${catalogUpdate.commit.slice(0, 7)}` : '当前仅使用内置及已下载模型';
     const status = checkingCatalog ? data.operation.name + '…'
-      : catalogUpdate.available ? `发现新版本 ${catalogUpdate.latestCommit.slice(0, 7)}，可拉取更新。`
+      : catalogUpdate.available ? `发现新版本 ${catalogUpdate.latestCommit.slice(0, 7)}，点击“检查更新”即可更新。`
       : catalogUpdate.checkedAt && catalogUpdate.initialized ? '模型目录已是最新版本。' : '启动时自动检查，也可点击“检查更新”重试。';
     const checked = catalogUpdate.checkedAt ? ` · 上次检查：${new Date(catalogUpdate.checkedAt).toLocaleString('zh-CN')}` : '';
     byId('catalog-update-status').textContent = `${version} · ${checkingCatalog ? status : catalogUpdate.error || status}${checked}`;
-    byId('pull-catalog-update').textContent = catalogUpdate.initialized ? '拉取更新' : '获取目录';
   }
   const autoStart = data.autoStart || { available: false, enabled: false, registered: false, error: '无法读取开机自动启动状态。' };
   byId('autoStart').checked = autoStart.enabled;
@@ -263,13 +261,11 @@ byId('model-select').addEventListener('change', updateButtons);
 byId('add-pet').addEventListener('click', () => request(() => bridge.addPet(byId('model-select').value), '已添加桌宠。'));
 byId('replace-pet').addEventListener('click', () => request(() => bridge.replacePet(byId('model-select').value, selectedId), '已切换干员。'));
 byId('view-catalog-update').addEventListener('click', () => selectSettingsTab('operator', true));
-for (const [id, action] of [['check-catalog-update', 'check'], ['pull-catalog-update', 'pull']]) {
-  byId(id).addEventListener('click', () => request(async () => {
-    const result = await bridge.updateModelCatalog(action);
-    if (result.state) render(result.state);
-    return result;
-  }, '模型目录操作已完成。'));
-}
+byId('check-catalog-update').addEventListener('click', () => request(async () => {
+  const result = await bridge.updateModelCatalog();
+  if (result.state) render(result.state);
+  return result;
+}, '模型目录操作已完成。'));
 byId('save-limit').addEventListener('click', () => request(() => bridge.setMaxPets(Number(byId('max-pets').value)), '桌宠数量上限已保存。'));
 byId('autoStart').addEventListener('change', event => {
   const enabled = event.target.checked;

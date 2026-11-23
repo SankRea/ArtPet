@@ -60,35 +60,61 @@ class ModelLibrary {
     return { initialized: this.hasCatalog, commit: this.hasCatalog ? this.snapshot.commit : '', latestCommit: this.latestCommit, checkedAt: this.checkedAt,
       available: Boolean(this.latestCommit && (!this.hasCatalog || this.latestCommit !== this.snapshot.commit)), error: this.catalogError };
   }
-  async fetchCatalogJson(url, file, progress, signal, limit = 8 * 1024 * 1024) {
+  async fetchCatalogText(url, file, progress, signal, limit) {
     const report = (received = 0, expected = 0, proxied = false) => progress({ phase: '目录', file, index: 0, total: 1, received, expected, proxied });
     report();
     return this.downloads.fetch(url, { signal, onProxy: () => report(0, 0, true) }, async (response, attemptSignal, touch, proxied) => {
       if (!response.ok || !response.body) {
         const hint = response.status === 403 || response.status === 429 ? '，GitHub 可能已限制请求频率，请稍后重试' : '';
-        throw new Error(`读取 ${file} 失败（HTTP ${response.status}${hint}）。`);
+        const error = new Error(`读取 ${file} 失败（HTTP ${response.status}${hint}）。`);
+        error.status = response.status;
+        throw error;
       }
       const expected = Number(response.headers.get('content-length')) || 0;
       const chunks = []; let received = 0;
       for await (const chunk of Readable.fromWeb(response.body, { signal: attemptSignal })) {
         touch(); received += chunk.length;
-        if (received > limit) throw new Error('模型目录大小超出限制。');
+        if (received > limit) throw new Error(`${file} 大小超出限制。`);
         chunks.push(chunk); report(received, expected, proxied);
       }
       attemptSignal.throwIfAborted();
-      try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-      catch { throw new Error(`${file} 不是有效的 JSON 目录。`); }
+      return Buffer.concat(chunks).toString('utf8');
     });
   }
+  async fetchCatalogJson(url, file, progress, signal, limit = 8 * 1024 * 1024) {
+    const text = await this.fetchCatalogText(url, file, progress, signal, limit);
+    try { return JSON.parse(text); }
+    catch { throw new Error(`${file} 不是有效的 JSON 目录。`); }
+  }
+  async fetchCatalogCommit(progress, signal) {
+    try {
+      const history = await this.fetchCatalogJson('https://api.github.com/repos/isHarryh/Ark-Models/commits?sha=main&path=models_data.json&per_page=1', '目录版本', progress, signal, 64 * 1024);
+      const commit = Array.isArray(history) ? history[0]?.sha : null;
+      if (!validCommit(commit)) throw new Error('上游返回的模型目录版本无效。');
+      return commit;
+    } catch (error) {
+      if (error.status !== 403 && error.status !== 429) throw error;
+      signal?.throwIfAborted();
+      try {
+        // 文件历史订阅与 REST 查询使用同一文件路径，避免把其他文件的提交误报为目录更新。
+        const feed = await this.fetchCatalogText('https://github.com/isHarryh/Ark-Models/commits/main/models_data.json.atom', '目录版本订阅', progress, signal, 1024 * 1024);
+        const firstEntry = /<entry\b[^>]*>([\s\S]*?)<\/entry>/.exec(feed)?.[1] || '';
+        const commit = /<id>\s*tag:github\.com,2008:Grit::Commit\/([a-f\d]{40})\s*<\/id>/.exec(firstEntry)?.[1];
+        if (!validCommit(commit)) throw new Error('目录版本订阅缺少有效的提交版本。');
+        return commit;
+      } catch (feedError) {
+        signal?.throwIfAborted();
+        throw new Error(`${error.message} 备用来源：${feedError.message}`, { cause: feedError });
+      }
+    }
+  }
   async checkForUpdates(progress, signal) {
-    const history = await this.fetchCatalogJson('https://api.github.com/repos/isHarryh/Ark-Models/commits?sha=main&path=models_data.json&per_page=1', '目录版本', progress, signal, 64 * 1024);
-    const commit = Array.isArray(history) ? history[0]?.sha : null;
-    if (!validCommit(commit)) throw new Error('上游返回的模型目录版本无效。');
+    const commit = await this.fetchCatalogCommit(progress, signal);
     signal?.throwIfAborted();
     this.latestCommit = commit; this.checkedAt = new Date().toISOString(); this.catalogError = '';
-    return !this.updateState().available ? '当前模型目录已是最新版本。' : '发现模型目录更新，点击“拉取更新”即可更新列表。';
+    return !this.updateState().available ? '当前模型目录已是最新版本。' : '发现模型目录更新。';
   }
-  async pullUpdates(progress, signal) {
+  async prepareUpdate(progress, signal) {
     const commit = this.latestCommit;
     if (!validCommit(commit) || !this.updateState().available) throw new Error('请先检查模型目录更新。');
     const data = await this.fetchCatalogJson(`https://raw.githubusercontent.com/isHarryh/Ark-Models/${commit}/models_data.json`, 'models_data.json', progress, signal);
@@ -107,7 +133,21 @@ class ModelLibrary {
     entries.set(DEFAULT_MODEL_ID, modelEntry(bundledModel));
     snapshot.entries = [...entries.values()];
     const models = parseCatalog(snapshot);
-    const added = models.filter(model => !findModel(model.id)).length;
+    const previous = new Map(MODELS.map(model => [model.id, model]));
+    const added = [], updated = [];
+    for (const model of models) {
+      const old = previous.get(model.id);
+      previous.delete(model.id);
+      if (!old) added.push(model);
+      else if (['name', 'appellation', 'subtitle', 'skeleton', 'atlas', 'metadataMissing'].some(key => old[key] !== model[key])
+        || JSON.stringify(old.textures) !== JSON.stringify(model.textures)) updated.push(model);
+    }
+    signal?.throwIfAborted();
+    return { snapshot, models, nextCached, changes: { added, updated, removed: [...previous.values()] } };
+  }
+  async pullUpdates(progress, signal, update) {
+    const { snapshot, models, nextCached, changes } = update ?? await this.prepareUpdate(progress, signal);
+    if (snapshot.commit !== this.latestCommit || !this.updateState().available) throw new Error('待更新的模型目录版本已变化，请重新检查。');
     signal?.throwIfAborted();
     await fs.promises.mkdir(path.dirname(this.catalogPath), { recursive: true });
     const temporary = `${this.catalogPath}.tmp`;
@@ -118,7 +158,7 @@ class ModelLibrary {
     } finally { await fs.promises.rm(temporary, { force: true }); }
     this.snapshot = snapshot; this.hasCatalog = true; this.cached = nextCached; setModels(models);
     this.catalog = null; this.revision++; this.catalogError = '';
-    return `模型目录已更新，新增 ${added} 个条目，当前共 ${models.length} 个干员与时装条目。`;
+    return `模型目录已更新，新增 ${changes.added.length} 个条目，当前共 ${models.length} 个干员与时装条目。`;
   }
   cachePath(id) { return path.join(this.root, hash(`${findModel(id)?.commit}:${id}`).slice(0, 24)); }
   isCached(id) { const model = findModel(id); return Boolean(model && (model.bundled || this.cached.has(model.id))); }

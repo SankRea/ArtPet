@@ -23,7 +23,7 @@ function registerHandlers({ ipcMain, app, shell, pets, petsByWebContents, getLau
     if (Object.hasOwn(commands, command)) commands[command]();
   });
   ipcMain.handle('launcher:model', (event, request) => trusted(event) && event.sender === getLauncher()?.webContents && request ? selectModel(request) : { ok: false, error: '请求无效。' });
-  ipcMain.handle('launcher:catalog-update', (event, action) => trusted(event) && event.sender === getLauncher()?.webContents ? updateModelCatalog(action) : { ok: false, error: '请求无效。' });
+  ipcMain.handle('launcher:catalog-update', event => trusted(event) && event.sender === getLauncher()?.webContents ? updateModelCatalog() : { ok: false, error: '请求无效。' });
   ipcMain.handle('launcher:limit', (event, value) => trusted(event) && event.sender === getLauncher()?.webContents ? updateLimit(value) : { ok: false, error: '请求无效。' });
   ipcMain.handle('launcher:proxy', (event, value) => trusted(event) && event.sender === getLauncher()?.webContents ? updateProxy(value) : { ok: false, error: '请求无效。' });
   ipcMain.handle('launcher:ai-settings', (event, value) => trusted(event) && event.sender === getLauncher()?.webContents ? updateAi(value) : { ok: false, error: '请求无效。' });

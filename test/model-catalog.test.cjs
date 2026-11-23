@@ -48,13 +48,14 @@ function responses(...values) {
     if (!values.length) throw new Error('Unexpected request');
     const value = values.shift();
     if (value instanceof Error) throw value;
-    return consume(new Response(JSON.stringify(value)), requestSignal, () => {}, false);
+    const response = value instanceof Response ? value : new Response(JSON.stringify(value));
+    return consume(response, requestSignal, () => {}, false);
   } };
 }
 
 test('first launch starts with only the bundled model and persists the fetched catalog for offline use', async t => {
   const data = fixture(t), remote = entry('new_operator');
-  const downloads = responses([{ sha: NEW }], upstream([remote]));
+  const downloads = responses([[{ sha: NEW }]], upstream([remote]));
   const library = new ModelLibrary(data.directory, downloads);
   assert.deepEqual(library.list().map(model => model.id), [DEFAULT_MODEL_ID]);
   assert.equal(library.updateState().initialized, false);
@@ -75,7 +76,7 @@ test('unchanged versions keep the cache intact and newer versions wait for an ex
   const data = fixture(t), oldEntry = entry('old_operator'), newEntry = entry('new_operator');
   data.save([oldEntry]);
   const before = fs.readFileSync(data.catalog, 'utf8');
-  const library = new ModelLibrary(data.directory, responses([{ sha: OLD }], [{ sha: NEW }], upstream([newEntry])));
+  const library = new ModelLibrary(data.directory, responses([[{ sha: OLD }]], [[{ sha: NEW }]], upstream([newEntry])));
   await library.checkForUpdates(progress, signal());
   assert.equal(library.updateState().available, false);
   await library.checkForUpdates(progress, signal());
@@ -87,12 +88,35 @@ test('unchanged versions keep the cache intact and newer versions wait for an ex
   assert.equal(findModel(newEntry.id).commit, NEW);
 });
 
+test('a rate-limited REST request falls back to the newest file history entry', async t => {
+  const data = fixture(t), oldEntry = entry('old_operator'), newEntry = entry('new_operator');
+  data.save([oldEntry]);
+  const before = fs.readFileSync(data.catalog, 'utf8');
+  const feed = `<feed xmlns="http://www.w3.org/2005/Atom">
+    <id>tag:github.com,2008:/isHarryh/Ark-Models/commits/main/models_data.json</id>
+    <entry><id>tag:github.com,2008:Grit::Commit/${NEW}</id></entry>
+    <entry><id>tag:github.com,2008:Grit::Commit/${OLD}</id></entry>
+  </feed>`;
+  const downloads = responses(new Response('rate limited', { status: 403 }), new Response(feed), upstream([newEntry]));
+  const library = new ModelLibrary(data.directory, downloads);
+
+  await library.checkForUpdates(progress, signal());
+  assert.equal(library.updateState().latestCommit, NEW);
+  assert.equal(library.updateState().available, true);
+  assert.equal(fs.readFileSync(data.catalog, 'utf8'), before);
+  assert.equal(downloads.urls[1], 'https://github.com/isHarryh/Ark-Models/commits/main/models_data.json.atom');
+
+  await library.pullUpdates(progress, signal());
+  assert.equal(findModel(newEntry.id).commit, NEW);
+  assert.equal(downloads.urls[2], `https://raw.githubusercontent.com/isHarryh/Ark-Models/${NEW}/models_data.json`);
+});
+
 test('legacy caches recover without a bundled catalog and acquire names without replacing pinned assets', async t => {
   const data = fixture(t), legacy = entry('legacy_operator');
   legacy.files['.skel'] = 'extensionless_skeleton';
   const root = data.cache(legacy);
   const remote = entry(legacy.id, '恢复的干员名称');
-  const library = new ModelLibrary(data.directory, responses([{ sha: NEW }], upstream([remote])));
+  const library = new ModelLibrary(data.directory, responses([[{ sha: NEW }]], upstream([remote])));
   assert.equal(findModel(legacy.id).name, legacy.id);
   assert.equal(findModel(legacy.id).metadataMissing, true);
   assert.equal(library.resolve(legacy.id, 'skeleton.json'), path.join(root, 'extensionless_skeleton'));
@@ -113,7 +137,7 @@ test('legacy caches recover without a bundled catalog and acquire names without 
 test('self-contained caches retain names offline and survive upstream removal', async t => {
   const data = fixture(t), cached = entry('removed_operator');
   data.cache(cached, OLD, true);
-  const library = new ModelLibrary(data.directory, responses([{ sha: NEW }], upstream([entry('other_operator')])));
+  const library = new ModelLibrary(data.directory, responses([[{ sha: NEW }]], upstream([entry('other_operator')])));
   assert.equal(findModel(cached.id).name, cached.name);
   assert.equal(findModel(cached.id).metadataMissing, false);
   await library.checkForUpdates(progress, signal());
@@ -127,7 +151,7 @@ test('failed and cancelled pulls leave the existing catalog and model paths unto
   const data = fixture(t), oldEntry = entry('old_operator');
   data.save([oldEntry]);
   const root = data.cache(oldEntry), before = fs.readFileSync(data.catalog, 'utf8');
-  const library = new ModelLibrary(data.directory, responses([{ sha: NEW }], { invalid: true }));
+  const library = new ModelLibrary(data.directory, responses([[{ sha: NEW }]], { invalid: true }));
   await library.checkForUpdates(progress, signal());
   await assert.rejects(library.pullUpdates(progress, signal()), /上游模型目录格式/);
   const controller = new AbortController();

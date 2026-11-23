@@ -1,4 +1,4 @@
-const { app, Menu, Tray, Notification, ipcMain, protocol, screen, globalShortcut, dialog, shell } = require('electron');
+const { app, Menu, Tray, ipcMain, protocol, screen, globalShortcut, dialog, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
@@ -35,7 +35,7 @@ let aiSettings, profiles, aiClient, aiChats;
 let environment, loopRunning = false, nextSurfaceScan = 0, launcherCatalogRevision = -1, lastSavedText;
 let dataDirectory, storageMode = 'system', lastClosedPet = null;
 let fullscreenActive = false;
-let startupCatalogPending = false, catalogNotification, notifiedCatalogCommit = '';
+let startupCatalogPending = false;
 const exists = win => win && !win.isDestroyed();
 protocol.registerSchemesAsPrivileged([{ scheme: 'arkpet', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 // Keep the established data location when changing the public product name.
@@ -60,26 +60,10 @@ function changed() {
   wakeLoop();
   if (quitting || changeTimer) return;
   changeTimer = setTimeout(() => {
-    changeTimer = null; notifyLauncher(); syncTrays(); notifyCatalogUpdate();
-    // 与手动下载共用串行任务，避免目录替换改变正在下载的模型路径。
-    if (startupCatalogPending && !modelOperation) {
-      startupCatalogPending = false;
-      void updateModelCatalog('check', true);
-    }
+    changeTimer = null; notifyLauncher(); syncTrays();
+    // 首次获取目录无需弹窗。已有目录时，等前台全屏应用退出后再检查。
+    if (startupCatalogPending && !modelOperation && (!fullscreenActive || !library.hasCatalog)) void updateModelCatalog(true);
   }, 80);
-}
-function notifyCatalogUpdate() {
-  const update = library.updateState();
-  if (!update.initialized || !update.available || update.latestCommit === notifiedCatalogCommit || fullscreenActive) return;
-  notifiedCatalogCommit = update.latestCommit;
-  if (launcherVisible() || !Notification.isSupported()) return;
-  try {
-    catalogNotification?.close();
-    catalogNotification = new Notification({ title: product.name, body: '干员与时装目录有更新，打开设置中的“干员管理”即可查看。', silent: true, icon: makeIcon() });
-    catalogNotification.on('click', () => { if (!quitting) openLauncher(); });
-    catalogNotification.on('failed', (_event, error) => console.warn(`模型目录更新通知未显示：${error}`));
-    catalogNotification.show();
-  } catch (error) { console.warn(`模型目录更新通知未显示：${error.message}`); }
 }
 function wakeLoop() {
   if (quitting || loopRunning || fullscreenActive) return;
@@ -228,28 +212,65 @@ async function downloadVoice(id) {
     if (!quitting) { for (const current of pets.values()) current.changed(); changed(); }
   }
 }
-async function updateModelCatalog(action, startup = false) {
-  if (!['check', 'pull'].includes(action)) return { ok: false, error: '目录更新请求无效。' };
+function formatCatalogChanges(label, models, limit) {
+  if (!models.length) return '';
+  const names = models.slice(0, limit).map(model => {
+    const name = `${model.name} · ${model.subtitle}`.replace(/\s+/g, ' ').trim();
+    return `• ${name.length > 56 ? name.slice(0, 56) + '…' : name}`;
+  });
+  if (models.length > limit) names.push(`另有 ${models.length - limit} 项`);
+  return [`${label} ${models.length} 项`, ...names].join('\n');
+}
+async function confirmCatalogUpdate(update, signal) {
+  const { commit } = library.updateState();
+  const { added, updated, removed } = update.changes;
+  const changes = [
+    formatCatalogChanges('新增', added, 5),
+    formatCatalogChanges('变更', updated, 3),
+    formatCatalogChanges('移除', removed, 3)
+  ].filter(Boolean).join('\n\n');
+  const options = {
+    type: 'info', title: `${product.name} · 模型目录更新`, message: '干员与时装目录有更新',
+    detail: `当前版本 ${commit.slice(0, 7)} → 新版本 ${update.snapshot.commit.slice(0, 7)}\n\n${changes || '目录条目一致。'}`,
+    buttons: ['确定更新', '忽略'], defaultId: 1, cancelId: 1, noLink: true, signal
+  };
+  const { response } = await (launcherVisible() ? dialog.showMessageBox(launcher, options) : dialog.showMessageBox(options));
+  signal.throwIfAborted();
+  return response === 0;
+}
+async function updateModelCatalog(startup = false) {
   if (modelOperation) return { ok: false, error: '正在处理其他资源，请等待完成或取消。' };
   startupCatalogPending = false;
-  const controller = new AbortController();
-  modelOperation = { mode: `catalog-${action}`, name: action === 'check' ? '检查模型目录更新' : '拉取模型目录更新', controller, progress: null };
+  const controller = new AbortController(), { signal } = controller;
+  modelOperation = { mode: 'catalog-check', name: '检查模型目录更新', controller, progress: null };
   changed();
-  let result;
+  let result, confirmed = false;
   try {
-    let message = action === 'check' ? await library.checkForUpdates(downloadProgress, controller.signal) : await library.pullUpdates(downloadProgress, controller.signal);
-    controller.signal.throwIfAborted();
-    if (action === 'check' && !library.hasCatalog) {
-      modelOperation.name = '首次获取模型目录'; changed();
-      message = await library.pullUpdates(downloadProgress, controller.signal);
+    let message = await library.checkForUpdates(downloadProgress, signal);
+    signal.throwIfAborted();
+    if (library.updateState().available) {
+      let update;
+      if (startup && library.hasCatalog) {
+        modelOperation.name = '读取模型目录变更'; modelOperation.progress = null; changed();
+        update = await library.prepareUpdate(downloadProgress, signal);
+        signal.throwIfAborted();
+        if (fullscreenActive) { startupCatalogPending = true; return { ok: true }; }
+        modelOperation.name = '等待确认模型目录更新'; modelOperation.progress = null; changed();
+        confirmed = await confirmCatalogUpdate(update, signal);
+        if (!confirmed) return { ok: true };
+      }
+      modelOperation.name = library.hasCatalog ? '更新模型目录' : '首次获取模型目录';
+      modelOperation.progress = null; changed();
+      message = await library.pullUpdates(downloadProgress, signal, update);
+      for (const pet of pets.values()) pet.refreshModelMetadata();
+      aiChats?.refresh();
     }
-    for (const pet of pets.values()) pet.refreshModelMetadata();
-    aiChats?.refresh();
-    if (!library.updateState().available) catalogNotification?.close();
     result = { ok: true, warning: message };
   } catch (error) {
-    const message = controller.signal.aborted ? '目录更新操作已取消，可手动重试。' : `${startup ? '启动时检查目录失败，仍可使用本地模型' : '模型目录更新失败'}：${error.message}`;
+    const message = signal.aborted ? '目录更新操作已取消，可手动重试。'
+      : `${startup && !confirmed ? '启动时检查目录失败，仍可使用本地模型' : '模型目录更新失败'}：${error.message}`;
     library.catalogError = message;
+    if (confirmed && !quitting && !signal.aborted) dialog.showErrorBox(`${product.name} · 模型目录更新`, message);
     result = { ok: false, error: message };
   } finally { modelOperation = null; if (!quitting) changed(); }
   if (!quitting) notifyLauncher();
@@ -260,7 +281,7 @@ async function selectModel({ mode, modelId, id }) {
   if (!['add', 'replace'].includes(mode)) return { ok: false, error: '请选择列表中的干员。' };
   // 首次使用 --model 启动时，也要先获取目录再解析目标模型。
   if (!findModel(modelId) && !library.hasCatalog) {
-    const result = await updateModelCatalog('check', true);
+    const result = await updateModelCatalog(true);
     if (!result.ok) return result;
     if (quitting) return { ok: false, error: '程序正在退出。' };
   }
@@ -463,7 +484,7 @@ else {
     changed();
   }).catch(error => { dialog.showErrorBox(`${product.name} 启动失败`, error.message); app.quit(); });
   app.on('before-quit', () => {
-    startupCatalogPending = false; catalogNotification?.close();
+    startupCatalogPending = false;
     quitting = true; setMotionTimerResolution(false); modelOperation?.controller.abort(); aiChats?.closeAll(); clearTimeout(loopTimer); clearTimeout(changeTimer); clearInterval(fullscreenTimer); clearInterval(reminderTimer); saveNow(); globalShortcut.unregisterAll();
     launcherTray?.destroy(); for (const tray of petTrays.values()) tray.destroy(); petTrays.clear();
   });

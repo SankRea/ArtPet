@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<job id="ArtPet">
+  <script language="JScript"><![CDATA[
+    var shell = new ActiveXObject("WScript.Shell");
+    var fs = new ActiveXObject("Scripting.FileSystemObject");
+    shell.CurrentDirectory = fs.GetParentFolderName(WScript.ScriptFullName);
+
+    // Redirect input so start.cmd cannot wait for a key in the hidden window.
+    var status = shell.Run('"%ComSpec%" /d /c .\\start.cmd <nul', 0, true);
+    if (status !== 0) {
+      shell.Popup("ArtPet 启动失败。请双击 start.cmd 查看详细错误。", 0, "ArtPet", 16);
+    }
+    WScript.Quit(status);
+  ]]></script>
+</job>

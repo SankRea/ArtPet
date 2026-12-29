@@ -55,7 +55,9 @@
 
 开发运行环境：**Windows 10／11 x64、Node.js 22.12.0 或更新版本、npm 和 Git**。首次安装依赖以及下载未缓存的干员资源需要网络。
 
-克隆仓库后可以直接双击 `start.cmd`。脚本会检查 Node.js 版本及启动所需的依赖文件；缺少依赖时自动安装，安装成功后继续启动。存在 `package-lock.json` 时使用 `npm ci`，否则使用 `npm install`，并包含 Electron 等开发依赖和 Koffi 的可选平台依赖。依赖齐全时直接启动，无需联网安装；安装失败时保留错误提示，修复网络或代理配置后可重新运行脚本。Node.js 和 npm 需要事先自行安装。
+克隆仓库后，双击 `ArtPet.wsf` 即可在不弹出命令行窗口的情况下启动。首次安装依赖可能需要几分钟。如果启动失败，或系统禁用了 Windows Script Host，请双击 `start.cmd` 查看启动过程和错误信息。
+
+两个入口都会检查 Node.js 版本和启动依赖。缺少依赖时自动安装，安装成功后继续启动。存在 `package-lock.json` 时使用 `npm ci`，否则使用 `npm install`，并包含 Electron 等开发依赖和 Koffi 的可选平台依赖。依赖齐全时直接启动，无需联网安装。Node.js 和 npm 需要事先自行安装。
 
 也可以通过命令行安装并启动：
 

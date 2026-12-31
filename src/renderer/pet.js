@@ -163,7 +163,6 @@ hit.addEventListener('pointerup', event => {
 });
 hit.addEventListener('pointercancel', () => { pointerPressed = false; bridge.endDrag(true); });
 hit.addEventListener('lostpointercapture', () => { if (pointerPressed) { pointerPressed = false; bridge.endDrag(true); } });
-hit.addEventListener('dblclick', () => bridge.command('settings'));
 hit.addEventListener('keydown', event => {
   if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); clickAction(); }
   if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); bridge.walk(event.key === 'ArrowLeft' ? -1 : 1); }
